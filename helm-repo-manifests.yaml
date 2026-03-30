@@ -1,0 +1,148 @@
+# ============================================================
+# Self-Hosted Helm Chart Repository — Nginx on Kubernetes
+# Namespace: YOUR_NAMESPACE
+# ============================================================
+# Usage:
+#   1) kubectl create namespace YOUR_NAMESPACE
+#   2) kubectl create configmap helm-repo-index \
+#        --from-file=index.yaml=./index.yaml -n YOUR_NAMESPACE
+#   3) kubectl apply -f helm-repo-manifests.yaml
+#   4) helm repo add YOUR_REPO_NAME http://YOUR_HELM_REPO_HOST/YOUR_REPO_NAME
+# ============================================================
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: helm-repo-nginx-conf
+  namespace: YOUR_NAMESPACE
+  labels:
+    app.kubernetes.io/name: helm-repo
+    app.kubernetes.io/component: webserver
+data:
+  default.conf: |
+    server {
+        listen 8080;
+        server_name _;
+
+        root /usr/share/nginx/html;
+
+        location / {
+            autoindex off;
+            try_files $uri $uri/ =404;
+        }
+
+        # Helm client fetches index.yaml from this path:
+        # helm repo add YOUR_REPO_NAME http://YOUR_HELM_REPO_HOST/YOUR_REPO_NAME
+        location = /YOUR_REPO_NAME/index.yaml {
+            alias /data/index.yaml;
+            default_type application/x-yaml;
+            add_header Cache-Control "no-cache, must-revalidate";
+            add_header X-Content-Type-Options "nosniff";
+        }
+
+        # Health check endpoint for liveness/readiness probes
+        location /healthz {
+            return 200 "ok";
+            add_header Content-Type text/plain;
+        }
+    }
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: helm-repo
+  namespace: YOUR_NAMESPACE
+  labels:
+    app.kubernetes.io/name: helm-repo
+    app.kubernetes.io/component: webserver
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: helm-repo
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: helm-repo
+        app.kubernetes.io/component: webserver
+    spec:
+      containers:
+        - name: nginx
+          # Replace with your registry and preferred nginx image
+          image: YOUR_REGISTRY/nginx:latest
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          volumeMounts:
+            - name: nginx-conf
+              # Bitnami nginx reads server block configs from this path
+              mountPath: /opt/bitnami/nginx/conf/server_blocks
+              readOnly: true
+            - name: repo-data
+              # index.yaml is mounted here and served by nginx
+              mountPath: /data
+              readOnly: true
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          # Hardened security context — minimal permissions
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: helm-repo-nginx-conf
+        - name: repo-data
+          # Created separately: kubectl create configmap helm-repo-index \
+          #   --from-file=index.yaml=./index.yaml -n YOUR_NAMESPACE
+          configMap:
+            name: helm-repo-index
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: helm-repo
+  namespace: YOUR_NAMESPACE
+  labels:
+    app.kubernetes.io/name: helm-repo
+    app.kubernetes.io/component: webserver
+spec:
+  # Use LoadBalancer for bare-metal with MetalLB, or ClusterIP + Ingress
+  type: LoadBalancer
+  selector:
+    app.kubernetes.io/name: helm-repo
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP

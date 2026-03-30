@@ -1,0 +1,13 @@
+# Secrets & local config
+index.yaml
+*.tgz
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
